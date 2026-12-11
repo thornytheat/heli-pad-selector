@@ -1,0 +1,82 @@
+{
+  "sortie_id": "SORTIE-BETA-20260401",
+  "cutoff_ts_s": 1712000600,
+  "policy_epoch": 1,
+  "candidates": [
+    {
+      "site_id": "LZ-BETA-01",
+      "sector_id": "CANYON-WEST",
+      "captured_at_s": 1712000180,
+      "slope_deg": 2.8,
+      "density_alt_ft": 5240.0,
+      "crosswind_kt": 9.4,
+      "approach_clearance_m": 160.0,
+      "wire_proximity_m": 180.0,
+      "dust_index": 0.29,
+      "label_suitability": 0.87,
+      "sample_weight": 1.3,
+      "obstructed": false,
+      "is_padding": false
+    },
+    {
+      "site_id": "LZ-BETA-02",
+      "sector_id": "CANYON-WEST",
+      "captured_at_s": 1712000290,
+      "slope_deg": 5.1,
+      "density_alt_ft": 5490.5,
+      "crosswind_kt": 13.2,
+      "approach_clearance_m": 132.0,
+      "wire_proximity_m": 110.0,
+      "dust_index": 0.44,
+      "label_suitability": 0.69,
+      "sample_weight": 1.0,
+      "obstructed": false,
+      "is_padding": false
+    },
+    {
+      "site_id": "LZ-BETA-03",
+      "sector_id": "CANYON-SOUTH",
+      "captured_at_s": 1712000390,
+      "slope_deg": 7.6,
+      "density_alt_ft": 5890.0,
+      "crosswind_kt": 18.8,
+      "approach_clearance_m": 115.0,
+      "wire_proximity_m": 62.0,
+      "dust_index": 0.61,
+      "label_suitability": 0.51,
+      "sample_weight": 0.95,
+      "obstructed": false,
+      "is_padding": false
+    },
+    {
+      "site_id": "LZ-BETA-04",
+      "sector_id": "CANYON-SOUTH",
+      "captured_at_s": 1712000490,
+      "slope_deg": 3.9,
+      "density_alt_ft": 5310.0,
+      "crosswind_kt": 7.5,
+      "approach_clearance_m": 198.0,
+      "wire_proximity_m": 265.0,
+      "dust_index": 0.15,
+      "label_suitability": 0.93,
+      "sample_weight": 1.15,
+      "obstructed": false,
+      "is_padding": false
+    },
+    {
+      "site_id": "PAD_CANYON_00",
+      "sector_id": "CANYON-WEST",
+      "captured_at_s": 1712000200,
+      "slope_deg": 0.0,
+      "density_alt_ft": 0.0,
+      "crosswind_kt": 0.0,
+      "approach_clearance_m": 0.0,
+      "wire_proximity_m": 0.0,
+      "dust_index": 0.0,
+      "label_suitability": 0.0,
+      "sample_weight": 1.0,
+      "obstructed": false,
+      "is_padding": true
+    }
+  ]
+}
