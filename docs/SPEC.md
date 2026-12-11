@@ -75,3 +75,30 @@ Subtracts specified sites in exact `1e9` micro-units and returns `200 OK` with `
 
 - **Multi-Airframe Threshold Registry**: Future `policy_profile` field on `POST /api/v1/helipad/commit` to bind rotor class limits without changing existing payload fields.
 - **Batch Export Endpoint**: Future `GET /api/v1/helipad/commits/{commit_key}` endpoint to stream full ranked CSV/JSON manifests for flight-dispatch tablets.
+
+## 6. Rescue-Incident Semantics (Pad Reconciliation & Isolation)
+
+The console must keep safety isolation audit-complete while preserving strict ranking/weight parity.
+
+### 6.1 One physical helipad = one seat
+
+The identity of a landing pad is the canonical pair `(sector_id, site_id)`. `SortieSiteIngestor.ingest` collapses every concurrent re-measurement of the same pad into a single `SanitizedSiteRecord` (the newest `captured_at_s`, `record_digest` tie-break) and emits a `PadReconciliation` with `report_count` and the full `PadReportFact` list. The collapse happens once on the complete slice before micro-batch slicing, so `single_item`, `micro_batch`, `full_batch`, shuffled, and sector-shard modes all assign exactly one seat per pad and produce identical digests/weights.
+
+### 6.2 Isolated hazard pads are ledger-only for ranking math
+
+A pad quarantined by `RotorHazardGate` (e.g. `wire_strike_clearance` near a high-voltage line) is persisted as a `hazard_holds` row but removed from normalization moments, sector folding, and gradient accumulation. The pipeline runs a deterministic removal fixed point (re-anchor moments over the surviving cohort until a gate pass yields no new holds). Consequently the commit `rankings`, per-site `score_micro`, and updated model weights are bit-identical to a wave that never received the isolated pad, while `GET /api/v1/helipad/versions` still returns the hold in the alarm ledger.
+
+### 6.3 Contradictory re-measurements: visible but not released
+
+When reports of one pad disagree on the active safety posture (one clears the wire/dust thresholds while another breaches them or enters the warning band, or obstruction status conflicts), `RotorHazardGate.detect_pad_conflict` issues a `conflicting_remeasurements:<reason>` hold using the conservative (closest wire / heaviest dust) risk score. The pad is still returned on the board (`rankings` and `board`) with `status="conflict_hold"`, `"released": false`, and a provisional score, so dispatchers see the usable candidate immediately; it contributes no fold mass and no gradient/weight update until a later consistent resolving wave commits the pad as `status="released"`. The original conflict hold remains in the append-only alarm ledger.
+
+Commit receipts additionally expose `conflicted_count` and a full `board` list; each ranking/board entry carries `status` (`released` | `conflict_hold` | `quarantined`), `released`, and `hold_reason`. `rankings` contains released pads plus conflict holds; `board` additionally contains definitively quarantined pads.
+
+### 6.4 Resume after version switch and concurrency
+
+`commit_sortie_batch` serializes waves per pipeline instance with a re-entrant lock and fast-paths an identical `commit_key` payload to the persisted wave board (including the stored `wave_meta.board`), so an interrupted/retried wave after a rollback epoch bump returns the exact previous ranking and digest. Concurrent submissions sharing a `commit_key` commit exactly once; distinct keys serialize through the ledger's `BEGIN IMMEDIATE` optimistic locking.
+
+### 6.5 Double-report scaling bound
+
+Ingestion reconciliation, the isolation fixed point, folding, and board assembly are all O(N) time and O(N) memory with no pairwise nesting. `PadRankVerifier.probe_double_report_scaling` measures end-to-end board time and tracemalloc peak at N versus 2N reports; both growth ratios must stay at or below 2.0 (the field contract: doubling recon reports at most doubles time-to-board and peak memory).
+

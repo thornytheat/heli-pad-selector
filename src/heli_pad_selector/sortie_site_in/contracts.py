@@ -111,6 +111,46 @@ class SanitizedSiteRecord:
 
 
 @dataclass(frozen=True)
+class PadReportFact:
+    """Safety-relevant facts of one re-measurement report for a physical helipad."""
+
+    captured_at_s: int
+    record_digest: str
+    wire_proximity_m: float
+    dust_index: float
+    sample_weight: float
+    active_mask: int
+    mask_reason: str
+    policy_epoch: int
+
+
+@dataclass(frozen=True)
+class PadReconciliation:
+    """Deterministic one-seat reconciliation of all concurrent reports for one pad.
+
+    A physical helipad is identified by the canonical partition key
+    ``(sector_id, site_id)``.  Every re-measurement report of the same pad is
+    folded into a single representative record so the ranking board can never
+    assign two seats to one pad.  ``status`` is ``single`` for one report and
+    ``remeasured`` when several reports were collapsed; downstream safety
+    policy decides whether the reports are contradictory.
+    """
+
+    pad_key: str
+    sector_id: str
+    site_id: str
+    report_count: int
+    representative_key: str
+    representative_digest: str
+    status: str
+    facts: tuple[PadReportFact, ...]
+
+    @property
+    def has_multiple_reports(self) -> bool:
+        return self.report_count > 1
+
+
+@dataclass(frozen=True)
 class SanitizedSiteSlice:
     """Deterministic telemetry slice emitted by sortie ingestion."""
 
@@ -124,7 +164,16 @@ class SanitizedSiteSlice:
     invalid_rejected_count: int
     sector_counts: dict[str, int] = field(default_factory=dict)
     slice_digest: str = ""
+    pad_count: int = 0
+    reconciliations: tuple[PadReconciliation, ...] = ()
 
     def active_records(self) -> tuple[SanitizedSiteRecord, ...]:
         """Return only unmasked active landing-zone records."""
         return tuple(rec for rec in self.records if rec.active_mask == 1)
+
+    def reconciliation_for(self, canonical_key: str) -> PadReconciliation | None:
+        """Return the pad reconciliation owning a representative canonical key."""
+        for recon in self.reconciliations:
+            if recon.representative_key == canonical_key:
+                return recon
+        return None

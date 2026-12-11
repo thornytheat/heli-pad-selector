@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
 from heli_pad_selector.rotor_hazard_gate.contracts import (
     GatedSiteRecord,
     HazardGateBatchReport,
     HazardGatePolicy,
     HazardHoldRecord,
+    PadConflictVerdict,
     StalePolicyEpochError,
 )
 from heli_pad_selector.wind_slope_norm.contracts import NormalizedSiteFeatures
+
+if TYPE_CHECKING:
+    from heli_pad_selector.sortie_site_in.contracts import PadReportFact
 
 
 def _bounded_logistic(logit: float) -> float:
@@ -73,13 +77,102 @@ class RotorHazardGate:
             return tuple(uniform for _ in raw_scores)
         return tuple(w / total for w in shifted_weights)
 
+    def compute_raw_risk_logit(
+        self, wire_proximity_m: float, dust_index: float, z_norm: float = 0.0
+    ) -> float:
+        """Deterministic hazard logit from raw wire/dust readings and terrain anomaly."""
+        pol = self._policy
+        wire_deficit = max(0.0, pol.warn_wire_clearance_m - wire_proximity_m)
+        wire_term = wire_deficit / max(pol.min_wire_clearance_m, 1.0)
+        dust_term = max(0.0, dust_index - pol.warn_dust_index) * 8.0
+        z_term = max(0.0, z_norm - pol.attenuation_z_norm) * 1.4
+        return -2.2 + wire_term * 1.8 + dust_term + z_term
+
     def compute_site_risk_logit(self, item: NormalizedSiteFeatures) -> float:
         """Compute deterministic raw rotor hazard logit from wire, dust, and terrain anomaly."""
-        wire_deficit = max(0.0, self._policy.warn_wire_clearance_m - item.wire_proximity_m)
-        wire_term = wire_deficit / max(self._policy.min_wire_clearance_m, 1.0)
-        dust_term = max(0.0, item.dust_index - self._policy.warn_dust_index) * 8.0
-        z_term = max(0.0, item.z_norm - self._policy.attenuation_z_norm) * 1.4
-        return -2.2 + wire_term * 1.8 + dust_term + z_term
+        return self.compute_raw_risk_logit(item.wire_proximity_m, item.dust_index, item.z_norm)
+
+    def detect_pad_conflict(
+        self,
+        site_id: str,
+        sector_id: str,
+        facts: Sequence["PadReportFact"],
+        policy_epoch: int | None = None,
+    ) -> PadConflictVerdict:
+        """Detect contradictory concurrent re-measurements of one physical helipad.
+
+        Contradiction is declared only when reports disagree on the safety-critical
+        quarantine posture under the active policy: one active report breaches the
+        wire/dust isolation threshold while another clears it, or an obstructed
+        report coexists with an unobstructed one.  The conservative (closest wire,
+        heaviest dust) reading drives the recorded risk score so an unresolved
+        conflict can never be released as safe.
+        """
+        pol = self._policy
+        active_predicate = lambda fact: fact.active_mask == 1 and not fact.mask_reason
+        active_facts = [fact for fact in facts if active_predicate(fact)]
+        masked_facts = [fact for fact in facts if not active_predicate(fact)]
+
+        reasons: list[str] = []
+        wire_breach = [
+            fact for fact in active_facts if fact.wire_proximity_m < pol.min_wire_clearance_m
+        ]
+        wire_clear = [
+            fact for fact in active_facts if fact.wire_proximity_m >= pol.min_wire_clearance_m
+        ]
+        if wire_breach and wire_clear:
+            reasons.append("wire_strike_clearance")
+        dust_breach = [fact for fact in active_facts if fact.dust_index > pol.max_dust_index]
+        dust_clear = [fact for fact in active_facts if fact.dust_index <= pol.max_dust_index]
+        if dust_breach and dust_clear:
+            reasons.append("severe_brownout_dust")
+        # Warning-band disagreement: one reading already forces attenuation while
+        # another is fully clear, so the true risk posture stays unresolved.
+        wire_warned = [
+            fact for fact in active_facts
+            if pol.min_wire_clearance_m <= fact.wire_proximity_m < pol.warn_wire_clearance_m
+        ]
+        wire_fully_clear = [
+            fact for fact in active_facts if fact.wire_proximity_m >= pol.warn_wire_clearance_m
+        ]
+        if wire_warned and wire_fully_clear and "wire_strike_clearance" not in reasons:
+            reasons.append("wire_warning_disagreement")
+        dust_warned = [
+            fact for fact in active_facts
+            if pol.warn_dust_index < fact.dust_index <= pol.max_dust_index
+        ]
+        dust_fully_clear = [
+            fact for fact in active_facts if fact.dust_index <= pol.warn_dust_index
+        ]
+        if dust_warned and dust_fully_clear and "severe_brownout_dust" not in reasons:
+            reasons.append("dust_warning_disagreement")
+        obstruction_contradiction = any(
+            "obstructed" in fact.mask_reason for fact in masked_facts
+        ) and bool(active_facts)
+        if obstruction_contradiction:
+            reasons.append("obstruction_status")
+
+        conservative_wire = min(
+            (fact.wire_proximity_m for fact in facts), default=pol.warn_wire_clearance_m
+        )
+        conservative_dust = max((fact.dust_index for fact in facts), default=0.0)
+        worst_logit = max(
+            (self.compute_raw_risk_logit(fact.wire_proximity_m, fact.dust_index) for fact in facts),
+            default=self.compute_raw_risk_logit(conservative_wire, conservative_dust),
+        )
+        risk_score = _bounded_logistic(worst_logit)
+        latest_ts = max((fact.captured_at_s for fact in facts), default=0)
+        return PadConflictVerdict(
+            site_id=site_id,
+            sector_id=sector_id,
+            is_conflict=bool(reasons) and len(facts) > 1,
+            reasons=tuple(reasons),
+            conservative_wire_m=float(conservative_wire),
+            conservative_dust_index=float(conservative_dust),
+            risk_score=risk_score,
+            latest_captured_at_s=int(latest_ts),
+            report_count=len(facts),
+        )
 
     def evaluate_batch(
         self, items: Sequence[NormalizedSiteFeatures], batch_policy_epoch: int | None = None

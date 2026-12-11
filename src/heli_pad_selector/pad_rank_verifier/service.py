@@ -6,7 +6,7 @@ import gc
 import random
 import time
 import tracemalloc
-from typing import Sequence
+from typing import Any, Sequence
 
 from heli_pad_selector.airfield_ckpt_wal import AirfieldCheckpointLedger
 from heli_pad_selector.dispatch_grad_acc import (
@@ -207,6 +207,63 @@ class PadRankVerifier:
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         ratio = large_kb / max(small_kb, 1.0)
         return MemoryBaselineReport(small_n, large_n, small_kb, large_kb, ratio, ratio <= max_growth_ratio, elapsed_ms)
+
+    def probe_double_report_scaling(
+        self,
+        small_n: int = 200,
+        large_n: int = 400,
+        max_ratio: float = 2.0,
+    ) -> dict[str, Any]:
+        """End-to-end board timing/peak-memory probe when recon reports double.
+
+        Runs the full ``HeliPadSelectionPipeline`` board path (ingest with pad
+        reconciliation, isolation, folding, gradients, WAL commit) at ``N`` and
+        ``2N`` reports and reports both growth ratios.  The acceptance bound is
+        ``max_ratio`` (the incident contract: at most 2x time and peak memory).
+        """
+        from heli_pad_selector.pipeline import HeliPadSelectionPipeline
+
+        cutoff = 1712000600
+
+        def measure(count: int) -> tuple[float, float, int]:
+            candidates = self.generate_synthetic_sortie(count=count, cutoff_ts_s=cutoff, seed=77)
+            gc.collect()
+            tracemalloc.start()
+            started = time.perf_counter()
+            pipeline = HeliPadSelectionPipeline(db_path=":memory:")
+            try:
+                summary = pipeline.commit_sortie_batch(
+                    commit_key=f"scale-double-{count}",
+                    sortie_id="SCALE-DOUBLE",
+                    cutoff_ts_s=cutoff,
+                    candidates=candidates,
+                    micro_batch_size=16,
+                )
+            finally:
+                pipeline.close()
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            _current, peak = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            return elapsed_ms, peak / 1024.0, len(summary.rankings)
+
+        small_time, small_kb, small_boards = measure(small_n)
+        large_time, large_kb, large_boards = measure(large_n)
+        time_ratio = large_time / max(small_time, 1e-9)
+        memory_ratio = large_kb / max(small_kb, 1.0)
+        return {
+            "small_n": small_n,
+            "large_n": large_n,
+            "small_elapsed_ms": round(small_time, 3),
+            "large_elapsed_ms": round(large_time, 3),
+            "time_growth_ratio": round(time_ratio, 4),
+            "small_peak_kb": round(small_kb, 3),
+            "large_peak_kb": round(large_kb, 3),
+            "memory_growth_ratio": round(memory_ratio, 4),
+            "small_board_entries": small_boards,
+            "large_board_entries": large_boards,
+            "max_ratio_bound": max_ratio,
+            "within_double_bound": time_ratio <= max_ratio and memory_ratio <= max_ratio,
+        }
 
     def _measure_peak_kb(self, count: int) -> float:
         candidates = self.generate_synthetic_sortie(count=count, seed=99)

@@ -10,6 +10,8 @@ from typing import Iterable, Sequence
 from heli_pad_selector.sortie_site_in.contracts import (
     SENTINEL_SITE_PREFIXES,
     LandingZoneTelemetry,
+    PadReconciliation,
+    PadReportFact,
     SanitizedSiteRecord,
     SanitizedSiteSlice,
     SiteIngestionError,
@@ -126,7 +128,9 @@ class SortieSiteIngestor:
             )
 
         sanitized.sort(key=lambda r: (r.sector_id, r.site_id, r.captured_at_s, r.record_digest))
-        deduped = self._deduplicate_canonical(sanitized)
+        canonical_unique = self._deduplicate_canonical(sanitized)
+        representatives, reconciliations = self._reconcile_pad_reports(canonical_unique)
+        deduped = representatives
         active_after = sum(1 for r in deduped if r.active_mask == 1)
         sector_counts: dict[str, int] = {}
         for rec in deduped:
@@ -144,6 +148,8 @@ class SortieSiteIngestor:
             invalid_rejected_count=invalid_rejected,
             sector_counts=dict(sorted(sector_counts.items())),
             slice_digest=self._compute_slice_digest(deduped, window),
+            pad_count=len(reconciliations),
+            reconciliations=tuple(reconciliations),
         )
 
     def _classify_mask(self, raw: LandingZoneTelemetry, site_id: str) -> str:
@@ -163,6 +169,54 @@ class SortieSiteIngestor:
                 seen.add(rec.canonical_key)
                 unique.append(rec)
         return unique
+
+    def _reconcile_pad_reports(
+        self, sorted_records: Sequence[SanitizedSiteRecord]
+    ) -> tuple[list[SanitizedSiteRecord], list[PadReconciliation]]:
+        """Collapse every re-measurement report of one ``(sector, site)`` pad to one seat.
+
+        Input must be in canonical ``(sector_id, site_id, captured_at_s, digest)``
+        order.  The newest observation (latest capture time, digest tie-break) is
+        the canonical representative; all reports are retained as safety facts so
+        downstream policy can detect contradictory re-measurements.  The result is
+        independent of the original arrival order and of micro-batch slicing.
+        """
+        groups: dict[tuple[str, str], list[SanitizedSiteRecord]] = {}
+        for rec in sorted_records:
+            groups.setdefault((rec.sector_id, rec.site_id), []).append(rec)
+
+        representatives: list[SanitizedSiteRecord] = []
+        reconciliations: list[PadReconciliation] = []
+        for (sector_id, site_id), reports in groups.items():
+            representative = reports[-1]
+            facts = tuple(
+                PadReportFact(
+                    captured_at_s=rep.captured_at_s,
+                    record_digest=rep.record_digest,
+                    wire_proximity_m=rep.wire_proximity_m,
+                    dust_index=rep.dust_index,
+                    sample_weight=rep.effective_weight,
+                    active_mask=rep.active_mask,
+                    mask_reason=rep.mask_reason,
+                    policy_epoch=rep.policy_epoch,
+                )
+                for rep in reports
+            )
+            reconciliations.append(
+                PadReconciliation(
+                    pad_key=f"{sector_id}::{site_id}",
+                    sector_id=sector_id,
+                    site_id=site_id,
+                    report_count=len(reports),
+                    representative_key=representative.canonical_key,
+                    representative_digest=representative.record_digest,
+                    status="single" if len(reports) == 1 else "remeasured",
+                    facts=facts,
+                )
+            )
+            representatives.append(representative)
+        reconciliations.sort(key=lambda recon: recon.pad_key)
+        return representatives, reconciliations
 
     def _compute_slice_digest(
         self, records: Sequence[SanitizedSiteRecord], window: SortieWindowSpec

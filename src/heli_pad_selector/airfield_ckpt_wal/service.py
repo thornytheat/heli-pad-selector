@@ -117,6 +117,14 @@ class AirfieldCheckpointLedger:
         with self._lock:
             return self._active_row_unlocked()
 
+    def get_version_record(self, version_id: int) -> AirfieldVersionRecord | None:
+        """Fetch a specific airfield version row by id, or ``None``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM airfield_versions WHERE version_id = ?", (int(version_id),)
+            ).fetchone()
+            return self._row_to_version(row) if row is not None else None
+
     def list_versions(self, limit: int = 50) -> tuple[AirfieldVersionRecord, ...]:
         """List historical and active versions in ascending version_id order."""
         with self._lock:
@@ -136,6 +144,14 @@ class AirfieldCheckpointLedger:
                 rows = self._conn.execute("SELECT * FROM hazard_holds ORDER BY hold_id ASC").fetchall()
             return tuple(dict(row) for row in rows)
 
+    def get_commit(self, commit_key: str) -> dict[str, Any] | None:
+        """Fetch a persisted sortie commit row as a dict, or ``None`` when unknown."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sortie_commits WHERE commit_key = ?", (commit_key,)
+            ).fetchone()
+            return dict(row) if row is not None else None
+
     def commit_wave(
         self,
         commit_key: str,
@@ -145,6 +161,7 @@ class AirfieldCheckpointLedger:
         holds: Sequence[HazardHoldRecord],
         payload_digest: str,
         folder: SectorShardFolder,
+        wave_meta: dict[str, Any] | None = None,
     ) -> CommitReceipt:
         """Atomically commit a sortie gradient wave with BEGIN IMMEDIATE optimistic locking."""
         if not commit_key.strip():
@@ -173,10 +190,13 @@ class AirfieldCheckpointLedger:
 
                 snap = step_result.new_snapshot
                 new_ver_id = self._insert_version(snap, fold_state.state_digest, None, now_s)
-                grad_json = json.dumps({
+                grad_payload = {
                     "grad_w_micro": list(step_result.grad_w_micro), "grad_b_micro": step_result.grad_b_micro,
                     "effective_lr": step_result.effective_lr, "was_clipped": step_result.was_clipped,
-                }, sort_keys=True)
+                }
+                if wave_meta:
+                    grad_payload["wave_meta"] = wave_meta
+                grad_json = json.dumps(grad_payload, sort_keys=True)
                 self._conn.execute(
                     _INSERT_COMMIT_SQL,
                     (

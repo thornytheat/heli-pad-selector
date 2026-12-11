@@ -23,6 +23,16 @@ class SiteRankingEntry:
     weight_micro: int
     risk_score: float
     policy_epoch: int
+    # Clearance posture: "released" pads drive the fold/weights; "conflict_hold"
+    # pads are shown on the board but are not cleared for dispatch; "quarantined"
+    # pads are isolated hazards retained only in the alarm ledger/board audit view.
+    status: str = "released"
+    hold_reason: str = ""
+
+    @property
+    def released(self) -> bool:
+        """Whether the pad is cleared for selection and contributes weights."""
+        return self.status == "released"
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ from heli_pad_selector.rotor_hazard_gate.contracts import (
     HazardGateBatchReport,
     HazardGatePolicy,
     HazardHoldRecord,
+    PadConflictVerdict,
     StalePolicyEpochError,
 )
 from heli_pad_selector.rotor_hazard_gate.service import RotorHazardGate
@@ -14,6 +15,7 @@ __all__ = [
     "HazardGateBatchReport",
     "HazardGatePolicy",
     "HazardHoldRecord",
+    "PadConflictVerdict",
     "RotorHazardGate",
     "StalePolicyEpochError",
 ]

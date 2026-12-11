@@ -49,6 +49,32 @@ class HazardHoldRecord:
 
 
 @dataclass(frozen=True)
+class PadConflictVerdict:
+    """Safety verdict for contradictory concurrent re-measurements of one pad.
+
+    A conflict means the reports cannot both be true about the safety posture
+    of the same physical helipad (one reading clears a threshold while another
+    breaches it, or obstruction status disagrees).  The pad may still be shown
+    on the ranking board (``board_visible=True``) but must not be released for
+    dispatch or contribute selection weights until a resolving report arrives.
+    """
+
+    site_id: str
+    sector_id: str
+    is_conflict: bool
+    reasons: tuple[str, ...]
+    conservative_wire_m: float
+    conservative_dust_index: float
+    risk_score: float
+    latest_captured_at_s: int
+    report_count: int
+
+    @property
+    def hold_reason(self) -> str:
+        return "conflicting_remeasurements" + (":" + "+".join(self.reasons) if self.reasons else "")
+
+
+@dataclass(frozen=True)
 class GatedSiteRecord:
     """Candidate landing zone after rotor hazard attenuation and quarantine evaluation."""
 

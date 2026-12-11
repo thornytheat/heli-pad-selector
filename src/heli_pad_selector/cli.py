@@ -55,7 +55,9 @@ def run_demo() -> dict[str, Any]:
             candidates=candidates,
             micro_batch_size=3,
         )
-        retract_target = commit_summary.rankings[-1].site_id if commit_summary.rankings else "LZ-ALPHA-02"
+        released_rankings = [entry for entry in commit_summary.rankings if entry.status == "released"]
+        ranking_pool = released_rankings or list(commit_summary.rankings)
+        retract_target = ranking_pool[-1].site_id if ranking_pool else "LZ-ALPHA-02"
         retract_receipt = pipeline.retract_sites(
             retract_commit_key="demo-retract-1",
             source_commit_key="demo-sortie-wave-1",
@@ -133,11 +135,13 @@ def run_fault_replay(items: int = 24) -> dict[str, Any]:
     parity = verifier.verify_invariance(candidates, window)
     faults = verifier.run_fault_replay(candidates, window)
     memory = verifier.probe_linear_memory(small_n=80, large_n=160)
+    scaling = verifier.probe_double_report_scaling(small_n=200, large_n=400)
     return {
         "command": "fault-replay",
         "parity": parity.to_dict(),
         "fault_replay": faults.to_dict(),
         "memory_probe": memory.to_dict(),
+        "scaling_probe": scaling,
         "all_checks_passed": parity.passed and faults.all_passed and memory.linear_bound_ok,
     }
 
